@@ -1,0 +1,47 @@
+# Evaluation-only image for "Continual Domain Randomization" (IROS 2024).
+# Runs the authors' trained policies in their simulator (VTPRL v0.92cdr, Unity) on a
+# virtual display with software rendering. No GPU, no training.
+#
+# Build (from the repository root; the submodules are fetched here, not needed in the clone):
+#   docker build -f docker/Dockerfile.demo -t continual-dr-demo .
+# Demo (3 methods, run1, reacher and grasper, about 10 min on 2 cores):
+#   docker run --init --rm --network none continual-dr-demo
+# Tables III and IV, "Sim" columns (120 policies, 3 to 4 h; repeat the command until nothing is pending):
+#   mkdir -p out && docker run --init --rm --network none --user "$(id -u):$(id -g)" \
+#     -v "$PWD/out:/out" continual-dr-demo docker/demo/run_demo.sh --set all --out /out
+FROM python:3.7.17-slim-bookworm
+
+ARG VTPRL_COMMIT=6a0e7bb446432a532dd2d3a5d68f4031e3c19f64
+ARG SB3_COMMIT=6b8905acdb27e7b2acd036efc918818cc7ee3e20
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git ca-certificates xvfb xauth procps \
+        libgl1 libgl1-mesa-dri libglx-mesa0 libglu1-mesa libx11-6 libxext6 libxcursor1 \
+        libxrandr2 libxi6 libxinerama1 libxss1 libgtk2.0-0 libgomp1 libasound2 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Only the packages that evaluation imports, at the versions of docker/requirements.txt
+RUN pip install --no-cache-dir "setuptools<60" "wheel<0.41" \
+    && pip install --no-cache-dir torch==1.10.2+cpu -f https://download.pytorch.org/whl/cpu/torch_stable.html \
+    && pip install --no-cache-dir numpy==1.16.4 gym==0.17.3 cloudpickle==1.6.0 pandas==1.1.5 \
+        matplotlib==3.3.3 scipy==1.5.4 grpcio==1.21.1 protobuf==3.19.4 pyzmq==20.0.0 \
+        Twisted==20.3.0 autobahn==20.12.2 roslibpy==1.1.0 tqdm==4.66.4 six==1.13.0
+
+WORKDIR /home/continual-dr
+COPY . /home/continual-dr
+
+# The two submodules at the commits pinned by the repository (VTPRL: Linux build only)
+RUN git clone --filter=blob:none --no-checkout https://github.com/tum-i6/VTPRL.git /tmp/vtprl \
+    && git -C /tmp/vtprl sparse-checkout set --no-cone \
+        /LICENSE /environment/simulator/v0.92cdr/Linux/ \
+    && git -C /tmp/vtprl checkout -q "${VTPRL_COMMIT}" \
+    && rm -rf /tmp/vtprl/.git simulator/VTPRL && mkdir -p simulator && mv /tmp/vtprl simulator/VTPRL \
+    && chmod +x simulator/VTPRL/environment/simulator/v0.92cdr/Linux/ManipulatorEnvironment/ManipulatorEnvironment.x86_64 \
+    && git clone --filter=blob:none --no-checkout https://github.com/DLR-RM/stable-baselines3.git /tmp/sb3 \
+    && git -C /tmp/sb3 checkout -q "${SB3_COMMIT}" \
+    && rm -rf /tmp/sb3/.git external/stable-baselines3 && mkdir -p external && mv /tmp/sb3 external/stable-baselines3 \
+    && chmod -R a+rX /home/continual-dr && useradd --create-home demo
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 LP_NUM_THREADS=2 OMP_NUM_THREADS=1
+USER demo
+CMD ["docker/demo/run_demo.sh"]
